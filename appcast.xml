@@ -6,6 +6,15 @@
     <description>LuxMini — Mac Mini front LED controller, release feed</description>
     <language>en</language>
     <item>
+      <title>Version 0.5.5</title>
+      <sparkle:version>0.5.5</sparkle:version>
+      <sparkle:shortVersionString>0.5.5</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>11.0</sparkle:minimumSystemVersion>
+      <pubDate>Mon, 07 Dec 2026 15:12:51 +0000</pubDate>
+      <description><![CDATA[Turn off the light and hide the menu bar icon during first setup. Reapply the light setting on wake even when idle brightness is disabled. Wake the auto-dim scheduler on demand. Optional diagnostics report first-run milestones and technical failures.]]></description>
+      <enclosure url="https://dlkmv09vcurlo2fb.public.blob.vercel-storage.com/LuxMini-0.5.5.dmg" sparkle:edSignature="PadAHL7nff27MLmyuLZL5OjXcyJIlVDUC9Yjt4dtm55HCXoMaOoGGraPpvLJj8N5WRNoeKe5ew9RM6GJa10nDA==" length="8166098" type="application/octet-stream" />
+    </item>
+    <item>
       <title>Version 0.5.4</title>
       <sparkle:version>0.5.4</sparkle:version>
       <sparkle:shortVersionString>0.5.4</sparkle:shortVersionString>
