@@ -13,7 +13,7 @@ use objc2_app_kit::{
 use objc2_foundation::{NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString};
 
 const WIDTH: f64 = 520.0;
-const HEIGHT: f64 = 350.0;
+const HEIGHT: f64 = 420.0;
 const CONTINUE: isize = 1000;
 const DEFER: isize = 1001;
 
@@ -58,27 +58,37 @@ pub fn needs_offer() -> bool {
         && !crate::launch_at_login::is_enabled()
 }
 
+#[derive(Default)]
+pub struct LightChoices {
+    pub turn_off: bool,
+    pub hide_icon: bool,
+}
+
 /// Preview and field-test builds never register a service through this prompt.
-pub fn offer_if_needed(mtm: MainThreadMarker, existing: bool) {
+pub fn offer_if_needed(mtm: MainThreadMarker, existing: bool) -> LightChoices {
     if cfg!(feature = "field-test") || crate::preferences::login_offer_decided() {
-        return;
+        return LightChoices::default();
     }
     let enabled = crate::launch_at_login::is_enabled();
     if enabled {
         // Remember the observed system choice so disabling it in macOS later
         // does not cause this application to ask again.
         crate::preferences::mark_login_offer_decided();
-        return;
+        return LightChoices::default();
     }
     let Some(offer) = offer_for(existing, false, enabled) else {
-        return;
+        return LightChoices::default();
     };
     let ui = StartupWindow::new(mtm, offer);
-    loop {
+    let new_install = offer == Offer::NewInstallation;
+    if new_install {
+        crate::product_metrics::record(crate::journey::Stage::StartupOptionsShown);
+    }
+    let choices = loop {
         let response = ui.run_modal(mtm);
         if !matches!(response, CONTINUE | DEFER) {
             // A native Quit is not an answer and must not enable a service.
-            break;
+            break LightChoices::default();
         }
         let enabled = response == CONTINUE && ui.is_checked();
         match apply_choice(
@@ -86,14 +96,25 @@ pub fn offer_if_needed(mtm: MainThreadMarker, existing: bool) {
             || crate::launch_at_login::set_enabled(true),
             crate::preferences::mark_login_offer_decided,
         ) {
-            Ok(()) => break,
+            Ok(()) => {
+                if new_install && response == CONTINUE {
+                    crate::product_metrics::record(crate::journey::Stage::StartupOptionsCompleted);
+                }
+                break ui.light_choices(response);
+            }
             Err(error) => {
                 eprintln!("launch-at-login setup failed: {error}");
+                if new_install {
+                    crate::product_metrics::record(
+                        crate::journey::Stage::StartupRegistrationFailed,
+                    );
+                }
                 ui.show_error();
             }
         }
-    }
+    };
     ui.window.close();
+    choices
 }
 
 struct StartupActionsIvars {
@@ -145,6 +166,8 @@ impl StartupActions {
 struct StartupWindow {
     window: Retained<NSWindow>,
     checkbox: Retained<NSButton>,
+    turn_off: Retained<NSButton>,
+    hide_icon: Retained<NSButton>,
     status: Retained<NSTextField>,
     defer: Retained<NSButton>,
     actions: Retained<StartupActions>,
@@ -156,10 +179,16 @@ impl StartupWindow {
     #[allow(clippy::too_many_lines)] // One fixed native layout, shared by both first-run states.
     fn new(mtm: MainThreadMarker, offer: Offer) -> Self {
         let actions = StartupActions::new(mtm);
+        let height = if offer == Offer::NewInstallation {
+            HEIGHT
+        } else {
+            350.0
+        };
+        let header_offset = height - HEIGHT;
         // SAFETY: valid native window initializer on the main thread.
         let window: Retained<NSWindow> = unsafe {
             msg_send![NSWindow::alloc(mtm),
-                initWithContentRect: rect(0.0, 0.0, WIDTH, HEIGHT),
+                initWithContentRect: rect(0.0, 0.0, WIDTH, height),
                 styleMask: NSWindowStyleMask::Titled,
                 backing: NSBackingStoreType::Buffered, defer: false]
         };
@@ -179,13 +208,13 @@ impl StartupWindow {
         window.center();
         // SAFETY: initializes a content view with the window's dimensions.
         let content: Retained<NSView> =
-            unsafe { msg_send![NSView::alloc(mtm), initWithFrame: rect(0.0, 0.0, WIDTH, HEIGHT)] };
+            unsafe { msg_send![NSView::alloc(mtm), initWithFrame: rect(0.0, 0.0, WIDTH, height)] };
         window.setContentView(Some(&content));
         // A content background also survives native view exports, unlike the
         // window-only background that AppKit omits when printing the view.
         let background: Retained<NSBox> = unsafe {
             // SAFETY: a native custom box covering the valid content rectangle.
-            msg_send![NSBox::alloc(mtm), initWithFrame: rect(0.0, 0.0, WIDTH, HEIGHT)]
+            msg_send![NSBox::alloc(mtm), initWithFrame: rect(0.0, 0.0, WIDTH, height)]
         };
         background.setBoxType(NSBoxType::Custom);
         background.setTitlePosition(NSTitlePosition::NoTitle);
@@ -199,7 +228,7 @@ impl StartupWindow {
             } else {
                 "STARTUP"
             },
-            rect(32.0, 291.0, 456.0, 18.0),
+            rect(32.0, 361.0 + header_offset, 456.0, 18.0),
             11.0,
             false,
         ));
@@ -210,21 +239,27 @@ impl StartupWindow {
             } else {
                 "Ready after every restart."
             },
-            rect(32.0, 249.0, 456.0, 34.0),
+            rect(32.0, 319.0 + header_offset, 456.0, 34.0),
             26.0,
             true,
         ));
         content.addSubview(&label(
             mtm,
             "Keep your light settings working when you sign in.",
-            rect(32.0, 216.0, 456.0, 24.0),
+            rect(32.0, 286.0 + header_offset, 456.0, 24.0),
             14.0,
             false,
         ));
 
         // SAFETY: native custom box initializer and standard appearance setters.
-        let option: Retained<NSBox> =
-            unsafe { msg_send![NSBox::alloc(mtm), initWithFrame: rect(28.0, 121.0, 464.0, 80.0)] };
+        let option: Retained<NSBox> = unsafe {
+            msg_send![NSBox::alloc(mtm), initWithFrame: rect(
+                28.0,
+                121.0,
+                464.0,
+                if offer == Offer::NewInstallation { 149.0 } else { 80.0 },
+            )]
+        };
         option.setBoxType(NSBoxType::Custom);
         option.setTitlePosition(NSTitlePosition::NoTitle);
         option.setFillColor(&color(0.085));
@@ -234,7 +269,7 @@ impl StartupWindow {
 
         // SAFETY: initializes a native checkbox without application-specific side effects.
         let checkbox: Retained<NSButton> = unsafe {
-            msg_send![NSButton::alloc(mtm), initWithFrame: rect(43.0, 163.0, 420.0, 25.0)]
+            msg_send![NSButton::alloc(mtm), initWithFrame: rect(43.0, 233.0 + header_offset, 420.0, 25.0)]
         };
         checkbox.setButtonType(NSButtonType::Switch);
         checkbox.setTitle(&NSString::from_str("Launch LuxMini at login"));
@@ -244,14 +279,23 @@ impl StartupWindow {
         content.addSubview(&label(
             mtm,
             "Apply your settings automatically after a restart.",
-            rect(65.0, 134.0, 402.0, 22.0),
+            rect(65.0, 206.0 + header_offset, 402.0, 22.0),
             12.0,
             false,
         ));
 
+        let turn_off = light_checkbox(mtm, "Turn the light off", 170.0, offer);
+        let hide_icon = light_checkbox(mtm, "Hide the menu bar icon", 137.0, offer);
+        content.addSubview(&turn_off);
+        content.addSubview(&hide_icon);
+
         let status = label(
             mtm,
-            "Starts quietly in the menu bar. Change this anytime in Settings.",
+            if offer == Offer::NewInstallation {
+                "To show a hidden icon again, reopen LuxMini from Applications."
+            } else {
+                "Starts quietly in the menu bar. Change this anytime in Settings."
+            },
             rect(32.0, 72.0, 456.0, 37.0),
             12.0,
             false,
@@ -279,6 +323,8 @@ impl StartupWindow {
         Self {
             window,
             checkbox,
+            turn_off,
+            hide_icon,
             status,
             defer,
             actions,
@@ -289,6 +335,16 @@ impl StartupWindow {
 
     fn is_checked(&self) -> bool {
         self.checkbox.state() == 1
+    }
+
+    fn light_choices(&self, response: isize) -> LightChoices {
+        if response != CONTINUE || self.turn_off.isHidden() {
+            return LightChoices::default();
+        }
+        LightChoices {
+            turn_off: self.turn_off.state() == 1,
+            hide_icon: self.hide_icon.state() == 1,
+        }
     }
 
     fn run_modal(&self, mtm: MainThreadMarker) -> isize {
@@ -307,6 +363,18 @@ impl StartupWindow {
         self.defer.setHidden(false);
         self.window.displayIfNeeded();
     }
+}
+
+fn light_checkbox(mtm: MainThreadMarker, title: &str, y: f64, offer: Offer) -> Retained<NSButton> {
+    // SAFETY: initializes a native checkbox inside the startup content view.
+    let checkbox: Retained<NSButton> =
+        unsafe { msg_send![NSButton::alloc(mtm), initWithFrame: rect(43.0, y, 420.0, 25.0)] };
+    checkbox.setButtonType(NSButtonType::Switch);
+    checkbox.setTitle(&NSString::from_str(title));
+    checkbox.setFont(Some(&NSFont::systemFontOfSize(14.0)));
+    checkbox.setState(0);
+    checkbox.setHidden(offer == Offer::ExistingInstallation);
+    checkbox
 }
 
 fn rect(x: f64, y: f64, width: f64, height: f64) -> NSRect {
@@ -432,7 +500,7 @@ fn check_native_controls(mtm: MainThreadMarker) -> io::Result<()> {
         .window
         .contentView()
         .ok_or_else(|| io::Error::other("missing startup content"))?;
-    for control in [&ui.checkbox, &ui.primary] {
+    for control in [&ui.checkbox, &ui.turn_off, &ui.hide_icon, &ui.primary] {
         let bounds = control.bounds();
         let point = control.convertPoint_toView(
             NSPoint::new(bounds.size.width / 2.0, bounds.size.height / 2.0),
@@ -450,6 +518,20 @@ fn check_native_controls(mtm: MainThreadMarker) -> io::Result<()> {
     unsafe {
         ui.checkbox.performClick(None);
         require(!ui.is_checked(), "native checkbox click did not uncheck")?;
+        require(
+            !ui.light_choices(CONTINUE).turn_off && !ui.light_choices(CONTINUE).hide_icon,
+            "light and icon choices must start unchecked",
+        )?;
+        ui.turn_off.performClick(None);
+        ui.hide_icon.performClick(None);
+        require(
+            ui.light_choices(CONTINUE).turn_off && ui.light_choices(CONTINUE).hide_icon,
+            "native light choices were not selected",
+        )?;
+        require(
+            !ui.light_choices(DEFER).turn_off && !ui.light_choices(DEFER).hide_icon,
+            "deferred choices must have no effect",
+        )?;
         ui.primary.performClick(None);
         require(
             ui.actions.ivars().response.get() == CONTINUE,
@@ -472,6 +554,10 @@ fn check_native_controls(mtm: MainThreadMarker) -> io::Result<()> {
     require(
         existing.actions.ivars().response.get() == DEFER,
         "defer button target did not fire",
+    )?;
+    require(
+        existing.turn_off.isHidden() && existing.hide_icon.isHidden(),
+        "the login offer must preserve existing light and icon settings",
     )?;
     existing.window.close();
     Ok(())

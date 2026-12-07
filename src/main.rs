@@ -211,9 +211,11 @@ fn main() {
         }
     };
 
-    if initial_state.is_ready() {
-        startup::offer_if_needed(mtm, existing_install);
-    }
+    let choices = if initial_state.is_ready() {
+        startup::offer_if_needed(mtm, existing_install)
+    } else {
+        startup::LightChoices::default()
+    };
 
     product_metrics::record(if initial_state.is_ready() {
         journey::Stage::ControlReady
@@ -228,13 +230,22 @@ fn main() {
         }
     }
     let app_handle = ui::build_app(mtm, handler);
+    let last = preferences::load_last_state();
+    if choices.turn_off || last.is_some() {
+        let failed = with_state(|state| {
+            state.restore_startup(last, choices.turn_off);
+            state.control_failed()
+        });
+        if choices.turn_off && failed == Some(true) {
+            product_metrics::record(journey::Stage::StartupLightFailed);
+        }
+        app_handle.handler.refresh_ui();
+    }
+    if choices.hide_icon {
+        preferences::save_hide_icon(true);
+    }
     if preferences::load_hide_icon() {
         app_handle.handler.set_icon_hidden(true);
-    }
-
-    if let Some(last) = preferences::load_last_state() {
-        with_state(|s| s.apply_preset(&last));
-        app_handle.handler.refresh_ui();
     }
     app_handle.handler.show_control_error_if_any();
 

@@ -35,6 +35,7 @@ pub struct LightState {
     persistence: Persistence,
     control_error: Option<String>,
     access: LightAccess,
+    output_written: bool,
     is_on: bool,
     brightness: u8,
     manual_on: bool,
@@ -75,6 +76,7 @@ impl LightState {
             persistence,
             control_error: None,
             access: LightAccess::Ready,
+            output_written: false,
             is_on: value.on,
             brightness: value.brightness,
             manual_on: value.on,
@@ -97,6 +99,7 @@ impl LightState {
             persistence: Persistence::Saved,
             control_error: Some(error.to_string()),
             access: LightAccess::WriteFailed,
+            output_written: false,
             is_on: false,
             brightness: 0,
             manual_on: false,
@@ -190,6 +193,7 @@ impl LightState {
             || Err(io::Error::other("Light output unavailable")),
             |output| output.write(value),
         );
+        self.output_written |= result.is_ok();
         self.finish_output(result, value)
     }
 
@@ -307,6 +311,18 @@ impl LightState {
         preset
     }
 
+    /// Apply the saved light at launch, optionally overriding it with the first-run off choice.
+    pub fn restore_startup(&mut self, saved: Option<preferences::Preset>, turn_off: bool) {
+        if turn_off {
+            let mut preset = saved.unwrap_or_else(|| self.capture_preset());
+            preset.is_on = false;
+            preset.effect = None;
+            self.apply_preset(&preset);
+        } else if let Some(preset) = saved {
+            self.apply_preset(&preset);
+        }
+    }
+
     #[allow(clippy::trivially_copy_pass_by_ref)] // mirrors preferences::save_*(&Preset) for call-site symmetry
     pub fn apply_preset(&mut self, p: &preferences::Preset) {
         if self.sleep.is_some() {
@@ -358,6 +374,10 @@ impl LightState {
     /// Apply an auto-dim decision (transient: never updates the manual baseline or persists).
     /// `Some(v)` forces brightness `v` (0 = off); `None` restores the user's manual intent.
     pub fn apply_auto(&mut self, target: Option<u8>) {
+        self.apply_automatic_target(target, false);
+    }
+
+    fn apply_automatic_target(&mut self, target: Option<u8>, force_write: bool) {
         if self.sleep.is_some() {
             return;
         }
@@ -370,7 +390,7 @@ impl LightState {
         self.stop_effect(); // an active rule takes over any running effect
         let (v, on) = resolve_auto(target, self.manual_on, self.manual_brightness);
         // Idempotent: skip the write when unchanged, unless an effect just ran (LED state unknown).
-        if !had_effect && self.brightness == v && self.is_on == on {
+        if !force_write && !had_effect && self.brightness == v && self.is_on == on {
             return;
         }
         if !self.write(v) {
@@ -418,7 +438,17 @@ impl LightState {
     ) -> Option<crate::power::Change> {
         let waking = self.power.system_asleep && event == crate::power::Event::SystemWake;
         self.power.observe(event);
-        self.reconcile_idle(settings, target, waking)
+        let had_idle_override = self.sleep.is_some();
+        let change = self.reconcile_idle(settings, target, waking);
+        if waking
+            && !had_idle_override
+            && change.is_none()
+            && (self.output_written || target.is_some())
+        {
+            // Firmware may have reset a value written before sleep.
+            self.apply_automatic_target(target, true);
+        }
+        change
     }
 
     /// Settings edits affect an existing override, without previewing it while awake.

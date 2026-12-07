@@ -1,11 +1,16 @@
 # Launch-at-login setup
 
 LuxMini offers automatic startup only after the shared light controller is ready.
-The offer works for both front LEDs and rear logos. It does not depend on
-diagnostic consent and emits no new analytics event.
+The offer works for both front LEDs and rear logos. It works independently of diagnostic consent. If detailed statistics are enabled,
+LuxMini reports first-run screen views, confirmations, and setup failures. The
+selected options stay on the Mac.
 
 - New installations see a checked, editable **Launch LuxMini at login** option.
   Registration happens only after **Open LuxMini** is pressed with the option checked.
+- New installations can also choose **Turn the light off** and **Hide the menu
+  bar icon**. Both choices start unchecked. The off choice is saved as the
+  normal light setting and is reapplied at the next launch.
+- To show a hidden icon and open Settings, reopen LuxMini from Applications.
 - Existing installations see the same option unchecked, with a **Not now** action.
 - Continuing with the option unchecked or choosing **Not now** remembers the decision.
 - An already enabled login item is left alone and remembered. Disabling it in

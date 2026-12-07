@@ -305,7 +305,7 @@ fn consent_alert(mtm: MainThreadMarker) -> objc2::rc::Retained<NSAlert> {
         "Aider à améliorer LuxMini ?",
     )));
     alert.setInformativeText(&NSString::from_str(
-        "With your permission, LuxMini reports app openings, setup and LED-test results, manual control errors, sleep/wake write results, and return activity. Random installation, session and sleep-cycle IDs link these reports across launches and updates. Reports include the Mac model, macOS major version and app version, but no serial number, account, location, brightness, schedule, raw error text or website visitor ID.
+        "With your permission, LuxMini reports app openings, setup and LED-test results, first-run confirmations and technical failures, manual control errors, sleep/wake write results, and return activity. Random installation, session and sleep-cycle IDs link these reports across launches and updates. Reports include the Mac model, macOS major version and app version, but no serial number, account, location, brightness, schedule, raw error text or website visitor ID.
 
 LuxMini works if you decline. Turn this off in Settings > General to stop reporting and delete linked data.
 

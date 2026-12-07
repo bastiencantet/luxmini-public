@@ -6,6 +6,15 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.5.5] - 2026-12-07
+
+- Offer to turn off the light and hide the menu bar icon after first setup,
+  alongside the option to launch at login.
+- Reapply the light setting on system wake even when idle brightness is disabled.
+- Wake the auto-dim scheduler on demand and at minute boundaries.
+- Record first-run milestones and technical failures for installations that
+  opted in to detailed diagnostics.
+
 ## [0.5.4] - 2026-11-24
 
 ### Added

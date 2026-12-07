@@ -5,6 +5,7 @@
 
 use crate::preferences;
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
+use std::sync::mpsc::{self, Receiver, SyncSender};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -82,7 +83,7 @@ pub fn evaluate(d: AutoDim, now: u16, sunset: Option<u16>, sunrise: Option<u16>)
 
 struct SchedHandle {
     stop: AtomicBool,
-    wake: AtomicBool,
+    wake: SyncSender<()>,
 }
 
 static SCHED: Mutex<Option<Arc<SchedHandle>>> = Mutex::new(None);
@@ -91,32 +92,33 @@ static SCHED: Mutex<Option<Arc<SchedHandle>>> = Mutex::new(None);
 static MANUAL_OVERRIDE_UNTIL: AtomicI64 = AtomicI64::new(0);
 
 const GRACE_SECS: i64 = 90 * 60;
-const POLL_MS: u64 = 1_000;
-const MAX_SLEEP_MS: u64 = 60_000;
+const SECONDS_PER_MINUTE: i64 = 60;
 const FALLBACK_LAT: f64 = 45.0;
 
-/// Start (or restart) the single scheduler thread. Any prior thread is told to
-/// stop first, so at most one ever exists — mirrors `start_effect`/`stop_effect`.
+/// Replace the active scheduler and wake the previous worker so it can exit.
 pub fn start() {
+    let (wake, events) = mpsc::sync_channel(1);
     let handle = Arc::new(SchedHandle {
         stop: AtomicBool::new(false),
-        wake: AtomicBool::new(false),
+        wake,
     });
     {
         let Ok(mut g) = SCHED.lock() else { return };
         if let Some(old) = g.take() {
-            old.stop.store(true, Ordering::Relaxed);
+            old.stop.store(true, Ordering::Release);
+            let _ = old.wake.try_send(());
         }
         *g = Some(Arc::clone(&handle));
     }
-    std::thread::spawn(move || run(&handle));
+    std::thread::spawn(move || run(&handle, &events));
 }
 
 /// Stop the scheduler thread (the LED is left as-is — no surprise jump).
 pub fn stop() {
     if let Ok(mut g) = SCHED.lock() {
         if let Some(old) = g.take() {
-            old.stop.store(true, Ordering::Relaxed);
+            old.stop.store(true, Ordering::Release);
+            let _ = old.wake.try_send(());
         }
     }
 }
@@ -142,26 +144,25 @@ pub fn note_manual_override() {
 pub fn kick() {
     if let Ok(g) = SCHED.lock() {
         if let Some(h) = g.as_ref() {
-            h.wake.store(true, Ordering::Relaxed);
+            let _ = h.wake.try_send(());
         }
     }
 }
 
-fn run(handle: &Arc<SchedHandle>) {
-    while !handle.stop.load(Ordering::Relaxed) {
+fn run(handle: &SchedHandle, events: &Receiver<()>) {
+    while !handle.stop.load(Ordering::Acquire) {
         evaluate_and_apply(handle);
-        // Cancellable sleep: poll stop/wake every second, cap at 60 s to self-heal a missed wake.
-        let mut slept = 0u64;
-        while slept < MAX_SLEEP_MS {
-            if handle.stop.load(Ordering::Relaxed) {
-                return;
-            }
-            if handle.wake.swap(false, Ordering::Relaxed) {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(POLL_MS));
-            slept += POLL_MS;
-        }
+        // Rules change at minute boundaries. A bounded, cancellable wait also
+        // recovers from missed macOS notifications and wall-clock changes.
+        let now = epoch_now();
+        let next_minute = (SECONDS_PER_MINUTE - now.rem_euclid(SECONDS_PER_MINUTE)).unsigned_abs();
+        let grace = MANUAL_OVERRIDE_UNTIL.load(Ordering::Relaxed);
+        let wait = if grace > now {
+            next_minute.min(grace.abs_diff(now))
+        } else {
+            next_minute
+        };
+        let _ = events.recv_timeout(Duration::from_secs(wait));
     }
 }
 

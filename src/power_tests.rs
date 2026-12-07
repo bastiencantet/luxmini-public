@@ -190,3 +190,72 @@ fn display_write_failure_is_reported_without_inventing_a_success() {
     assert_eq!(state.brightness, 153);
     assert!(state.is_ready());
 }
+
+
+#[test]
+fn system_wake_reasserts_current_intent_with_idle_disabled() -> io::Result<()> {
+    for kind in [LightKind::FrontLed, LightKind::RearLogo] {
+        for target in [None, Some(51)] {
+            let output = probe(kind);
+            let writes = output.writes.clone();
+            let mut state = LightState::with_output(Box::new(output), Persistence::SessionOnly);
+            state.set_on(false);
+            state.apply_auto(target);
+            writes.lock().map_err(|_| io::Error::other("probe lock"))?.clear();
+            let settings = preferences::SleepSettings::default();
+
+            for event in [Event::SystemSleep, Event::SystemWake, Event::SystemWake] {
+                assert_eq!(state.handle_power_event(event, settings, target), None);
+            }
+
+            assert_eq!(
+                *writes.lock().map_err(|_| io::Error::other("probe lock"))?,
+                [target.unwrap_or(0)]
+            );
+            assert!(!state.capture_preset().is_on);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn first_run_off_is_reapplied_at_next_launch_without_flashing() -> io::Result<()> {
+    for kind in [LightKind::FrontLed, LightKind::RearLogo] {
+        let saved = preferences::Preset {
+            brightness: 128,
+            is_on: true,
+            effect: Some(Effect::Pulse),
+        };
+        let mut initial = LightState::with_output(Box::new(probe(kind)), Persistence::SessionOnly);
+        initial.restore_startup(Some(saved), true);
+        let saved = initial.capture_preset();
+        assert_eq!(saved.brightness, 128);
+        assert!(!saved.is_on);
+        assert!(saved.effect.is_none());
+
+        let output = probe(kind);
+        let writes = output.writes.clone();
+        let mut reopened = LightState::with_output(Box::new(output), Persistence::SessionOnly);
+        reopened.restore_startup(Some(saved), false);
+        assert_eq!(
+            *writes.lock().map_err(|_| io::Error::other("probe lock"))?,
+            [0]
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn system_wake_leaves_an_untouched_output_under_system_control() -> io::Result<()> {
+    for kind in [LightKind::FrontLed, LightKind::RearLogo] {
+        let output = probe(kind);
+        let writes = output.writes.clone();
+        let mut state = LightState::with_output(Box::new(output), Persistence::SessionOnly);
+        let settings = preferences::SleepSettings::default();
+
+        assert_eq!(state.handle_power_event(Event::SystemSleep, settings, None), None);
+        assert_eq!(state.handle_power_event(Event::SystemWake, settings, None), None);
+        assert!(writes.lock().map_err(|_| io::Error::other("probe lock"))?.is_empty());
+    }
+    Ok(())
+}
